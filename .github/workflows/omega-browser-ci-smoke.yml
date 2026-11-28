@@ -1,59 +1,36 @@
-name: Isolated browser CI smoke
+name: Isolated AulaTotal public connectivity audit
 on:
   push:
     branches: [omega-browser-ci-smoke-20261128]
     paths: ['.github/workflows/omega-browser-ci-smoke.yml']
 permissions: {}
 jobs:
-  smoke:
+  public-audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Public Chromium navigation and click test
+      - name: Public DNS and HTTPS
         shell: bash
         run: |
-          set -euo pipefail
+          set -u
+          for host in aulatotal.com.br www.aulatotal.com.br businessmasters.com.br; do
+            echo "DOMAIN $host"
+            for type in NS A AAAA CNAME; do
+              echo "DNS $type"
+              dig +time=4 +tries=1 +noall +answer "$host" "$type"
+            done
+            curl -sS -I -L --max-time 15 --max-redirs 4 "https://$host/" 2>&1 | grep -Ei '^(HTTP/|server:|location:|cf-ray:|cf-cache-status:|content-type:|curl:)' || true
+          done
+      - name: Chromium public page observation
+        shell: bash
+        run: |
+          set -u
           google-chrome --version
           PROFILE="$(mktemp -d)"
-          google-chrome --headless --disable-dev-shm-usage --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir="$PROFILE" about:blank >/tmp/browser-ci.log 2>&1 &
-          PID=$!
-          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$PROFILE" || true' EXIT
-          for i in {1..20}; do
-            if curl -fsS http://127.0.0.1:9222/json/list >/tmp/browser-targets.json; then break; fi
-            sleep 1
+          trap 'rm -rf "$PROFILE" || true' EXIT
+          for host in aulatotal.com.br businessmasters.com.br; do
+            echo "BROWSER $host"
+            timeout 30 google-chrome --headless --disable-dev-shm-usage --user-data-dir="$PROFILE" --dump-dom "https://$host/" > /tmp/omega-public-dom.html 2>/tmp/omega-public-error.log
+            rc=$?
+            python3 -c 'import re, pathlib, sys; t=pathlib.Path("/tmp/omega-public-dom.html").read_text(errors="replace"); m=re.search(r"<title[^>]*>(.*?)</title>", t,re.I|re.S); print("BROWSER_RESULT exit="+sys.argv[1]+" title="+(m.group(1)[:160] if m else "(none)")+" bytes="+str(len(t)))' "$rc"
           done
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import {createHash} from 'node:crypto';
-          const targets=await (await fetch('http://127.0.0.1:9222/json/list')).json();
-          const target=targets.find(t=>t.type==='page');
-          assert.ok(target);
-          const ws=new WebSocket(target.webSocketDebuggerUrl);
-          const pending=new Map();
-          let id=0;
-          ws.addEventListener('message',e=>{
-            const msg=JSON.parse(e.data);
-            if(pending.has(msg.id)){const p=pending.get(msg.id);pending.delete(msg.id);clearTimeout(p.timer);msg.error?p.reject(Error(JSON.stringify(msg.error))):p.resolve(msg.result);}
-          });
-          await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
-          const call=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;const timer=setTimeout(()=>{pending.delete(n);reject(Error('CDP timeout '+method));},10000);pending.set(n,{resolve,reject,timer});ws.send(JSON.stringify({id:n,method,params}));});
-          const evalValue=async expression=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true});return result.result.value;};
-          async function waitFor(expr){for(let i=0;i<30;i++){const v=await evalValue(expr);if(v)return v;await new Promise(r=>setTimeout(r,500));}console.log('DOM_DIAGNOSTIC',JSON.stringify(await evalValue("({url:location.href,title:document.title,ready:document.readyState,heading:document.querySelector('h1')?.textContent})")));throw Error('Expected state not reached');}
-          try {
-            await call('Page.enable');
-            await call('Network.enable');
-            ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.method==='Network.responseReceived'&&m.params.type==='Document') console.log('DOCUMENT_RESPONSE',m.params.response.url,m.params.response.status);if(m.method==='Network.loadingFailed'&&m.params.type==='Document') console.log('DOCUMENT_FAILURE',m.params.errorText);});
-            const nav=await call('Page.navigate',{url:'https://www.iana.org/help/example-domains'});
-            assert.ok(!nav.errorText,nav.errorText);
-            const heading=await waitFor("location.hostname==='www.iana.org' && document.readyState==='complete' && document.querySelector('h1')?.textContent");
-            assert.match(heading,/Example Domains/i);
-            const link=await evalValue("Array.from(document.links).find(a=>a.href==='https://www.iana.org/domains/reserved')?.href");
-            assert.ok(link,'expected IANA reserved domains link');
-            const pt=await evalValue("(()=>{const a=Array.from(document.links).find(a=>a.href==='https://www.iana.org/domains/reserved');a.scrollIntoView({block:'center'});const r=a.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
-            await call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...pt});
-            await call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...pt});
-            const final=await waitFor("location.hostname==='www.iana.org' && location.pathname==='/domains/reserved' && document.readyState==='complete' && location.href");
-            const image=await call('Page.captureScreenshot',{format:'png'});
-            console.log(JSON.stringify({status:'PASS_LIVE_PUBLIC_CI',initial:heading,final,screenshot_sha256:createHash('sha256').update(Buffer.from(image.data,'base64')).digest('hex'),persistent:false}));
-          } finally {ws.close();}
-          JS
