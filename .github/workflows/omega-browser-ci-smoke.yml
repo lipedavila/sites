@@ -1,0 +1,57 @@
+name: Isolated browser CI smoke
+on:
+  push:
+    branches: [omega-browser-ci-smoke-20261128]
+    paths: ['.github/workflows/omega-browser-ci-smoke.yml']
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Public Chromium navigation and click test
+        shell: bash
+        run: |
+          set -euo pipefail
+          google-chrome --version
+          PROFILE="$(mktemp -d)"
+          google-chrome --headless --disable-dev-shm-usage --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir="$PROFILE" about:blank >/tmp/browser-ci.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; rm -rf "$PROFILE"' EXIT
+          for i in {1..20}; do
+            if curl -fsS http://127.0.0.1:9222/json/list >/tmp/browser-targets.json; then break; fi
+            sleep 1
+          done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          const targets=await (await fetch('http://127.0.0.1:9222/json/list')).json();
+          const target=targets.find(t=>t.type==='page');
+          assert.ok(target);
+          const ws=new WebSocket(target.webSocketDebuggerUrl);
+          const pending=new Map();
+          let id=0;
+          ws.addEventListener('message',e=>{
+            const msg=JSON.parse(e.data);
+            if(pending.has(msg.id)){const p=pending.get(msg.id);pending.delete(msg.id);clearTimeout(p.timer);msg.error?p.reject(Error(JSON.stringify(msg.error))):p.resolve(msg.result);}
+          });
+          await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
+          const call=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;const timer=setTimeout(()=>{pending.delete(n);reject(Error('CDP timeout '+method));},10000);pending.set(n,{resolve,reject,timer});ws.send(JSON.stringify({id:n,method,params}));});
+          const evalValue=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true})).result.value;
+          async function waitFor(expr){for(let i=0;i<30;i++){const v=await evalValue(expr);if(v)return v;await new Promise(r=>setTimeout(r,500));}throw Error('Expected state not reached');}
+          try {
+            await call('Page.enable');
+            const nav=await call('Page.navigate',{url:'https://example.com/'});
+            assert.ok(!nav.errorText,nav.errorText);
+            const heading=await waitFor("location.hostname==='example.com' && document.querySelector('h1')?.textContent");
+            assert.equal(heading.trim(),'Example Domain');
+            const link=await evalValue("document.querySelector('a')?.href");
+            assert.ok(link && new URL(link).hostname.endsWith('iana.org'));
+            const pt=await evalValue("(()=>{const a=document.querySelector('a');a.scrollIntoView();const r=a.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+            await call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...pt});
+            await call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...pt});
+            const final=await waitFor("location.hostname.endsWith('iana.org') && document.readyState==='complete' && location.href");
+            const image=await call('Page.captureScreenshot',{format:'png'});
+            console.log(JSON.stringify({status:'PASS_LIVE_PUBLIC_CI',initial:heading,final,screenshot_sha256:createHash('sha256').update(Buffer.from(image.data,'base64')).digest('hex'),persistent:false}));
+          } finally {ws.close();}
+          JS
