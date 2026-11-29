@@ -1,0 +1,134 @@
+name: Omega Browser On-Demand
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "URL para abrir e ler"
+        required: true
+        type: string
+      task_id:
+        description: "ID da tarefa para rastreio"
+        required: false
+        default: "manual"
+        type: string
+      action_mode:
+        description: "read_text | screenshot"
+        required: false
+        default: "read_text"
+        type: choice
+        options:
+          - read_text
+          - screenshot
+      wait_ms:
+        description: "Espera apos carregar a pagina (ms)"
+        required: false
+        default: "2000"
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: omega-browser-${{ github.repository }}-${{ inputs.task_id }}
+  cancel-in-progress: false
+
+jobs:
+  run-browser:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Configurar Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar Playwright + Chromium
+        run: |
+          mkdir -p /tmp/omega-runner
+          cd /tmp/omega-runner
+          npm init -y >/dev/null 2>&1
+          npm install --no-save playwright >/dev/null 2>&1
+          npx playwright install chromium
+
+      - name: Executar navegacao sob demanda
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
+          TASK_ID: ${{ inputs.task_id }}
+          ACTION_MODE: ${{ inputs.action_mode }}
+          WAIT_MS: ${{ inputs.wait_ms }}
+          OMEGA_STORAGE_STATE_B64: ${{ secrets.OMEGA_STORAGE_STATE_B64 }}
+          OMEGA_CALLBACK_URL: ${{ secrets.OMEGA_CALLBACK_URL }}
+          OMEGA_CALLBACK_TOKEN: ${{ secrets.OMEGA_CALLBACK_TOKEN }}
+        run: |
+          cat <<'EOF' > /tmp/omega-runner/run.mjs
+          import fs from "node:fs";
+          import { chromium } from "playwright";
+
+          const targetUrl = process.env.TARGET_URL;
+          const taskId = process.env.TASK_ID || "manual";
+          const actionMode = process.env.ACTION_MODE || "read_text";
+          const waitMs = Math.min(Math.max(Number(process.env.WAIT_MS || 2000), 0), 15000);
+          const stateB64 = (process.env.OMEGA_STORAGE_STATE_B64 || "").trim();
+
+          let storageState;
+          if (stateB64) {
+            const decoded = Buffer.from(stateB64, "base64").toString("utf8");
+            fs.writeFileSync("/tmp/omega_state.json", decoded, { mode: 0o600 });
+            storageState = "/tmp/omega_state.json";
+          }
+
+          const browser = await chromium.launch({ headless: true });
+          const context = await browser.newContext(storageState ? { storageState } : {});
+          const page = await context.newPage();
+
+          await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
+          if (waitMs > 0) await page.waitForTimeout(waitMs);
+
+          const title = await page.title();
+          const finalUrl = page.url();
+          const text = (await page.evaluate(() => document.body?.innerText || "")).slice(0, 12000);
+
+          if (actionMode === "screenshot") {
+            await page.screenshot({ path: "/tmp/omega_page.png", fullPage: false });
+          }
+
+          const result = {
+            ok: true,
+            task_id: taskId,
+            final_url: finalUrl,
+            title,
+            text_length: text.length,
+            text_excerpt: text,
+            timestamp_utc: new Date().toISOString()
+          };
+
+          fs.writeFileSync("/tmp/omega_result.json", JSON.stringify(result, null, 2));
+          console.log(JSON.stringify({ ok: true, task_id: taskId, title, final_url: finalUrl, text_length: text.length }));
+
+          if (process.env.OMEGA_CALLBACK_URL && process.env.OMEGA_CALLBACK_TOKEN) {
+            await fetch(process.env.OMEGA_CALLBACK_URL, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${process.env.OMEGA_CALLBACK_TOKEN}`
+              },
+              body: JSON.stringify(result)
+            });
+          }
+
+          await browser.close();
+          EOF
+          node /tmp/omega-runner/run.mjs
+
+      - name: Publicar resultado como artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-result-${{ inputs.task_id }}
+          path: |
+            /tmp/omega_result.json
+            /tmp/omega_page.png
+          if-no-files-found: ignore
+          retention-days: 3
