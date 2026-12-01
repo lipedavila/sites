@@ -35,11 +35,14 @@ jobs:
           ID="$(node -e 'const x=JSON.parse(require("fs").readFileSync("/tmp/webcmd-session.json","utf8")); const id=x.id || x.session?.id || x.result?.id || x.data?.id; if(typeof id!=="string" || !/^[a-zA-Z0-9_-]+$/.test(id)) process.exit(2); console.log(id)')"
           trap 'webcmd --profile omega-homologacao session close "$ID"' EXIT
           mkdir -p /tmp/webcmd-probe
-          printf '%s\n' '<!doctype html><title>Webcmd DOM fixture</title><h1>Fixture</h1><button onclick="this.textContent=\x27Clicked\x27">Click me</button>' > /tmp/webcmd-probe/index.html
+          cat > /tmp/webcmd-probe/index.html <<'HTML'
+          <!doctype html><title>Webcmd DOM fixture</title><h1>Fixture</h1><button onclick="this.textContent='Clicked'">Click me</button>
+          HTML
           python3 -m http.server 18765 --bind 127.0.0.1 --directory /tmp/webcmd-probe >/tmp/webcmd-http.log 2>&1 &
-          trap 'kill $(jobs -p) 2>/dev/null || true; webcmd --profile omega-homologacao session close "$ID"' EXIT
+          SERVER_PID=$!
+          trap 'webcmd --profile omega-homologacao session close "$ID"; kill "$SERVER_PID" 2>/dev/null || true' EXIT
           for i in 1 2 3; do curl -fsS http://127.0.0.1:18765/ >/dev/null && break; sleep 1; done
-          webcmd site memory context http://127.0.0.1:18765/ --task-id omega-local-fixture -f json
+          # Site memory requires a registered hostname; only the local fixture skips it.
           LOCAL=0
           webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS' || LOCAL=$?
           await page.goto('http://127.0.0.1:18765/', {waitUntil:'domcontentloaded',timeout:12000});
