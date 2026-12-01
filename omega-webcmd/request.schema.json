@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Omega Webcmd public acceptance v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id",
+    "url",
+    "operation",
+    "selector"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,48}$"
+    },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 256
+    },
+    "operation": {
+      "enum": [
+        "read_text",
+        "click_link"
+      ]
+    },
+    "selector": {
+      "enum": [
+        "body",
+        "h1",
+        "title",
+        "a[href]"
+      ]
+    }
+  }
+}

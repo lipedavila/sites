@@ -1,0 +1,6 @@
+{
+  "task_id": "omega-webcmd-20261201-a",
+  "url": "https://example.org/",
+  "operation": "click_link",
+  "selector": "a[href]"
+}

@@ -2,39 +2,135 @@ name: Webcmd official isolated smoke
 on:
   push:
     branches: [webcmd-official-smoke-20261201]
-    paths: ['.github/workflows/webcmd-official-smoke.yml']
+    paths: ['omega-webcmd/requests/*.json', '.github/workflows/webcmd-official-smoke.yml']
   workflow_dispatch:
-permissions: {}
+  workflow_call:
+    inputs:
+      request_json:
+        required: true
+        type: string
+    secrets:
+      OMEGA_CALLBACK_URL:
+        required: false
+      OMEGA_CALLBACK_TOKEN:
+        required: false
+permissions:
+  contents: read
 jobs:
-  lock-bootstrap:
+  prepare:
+    if: github.event_name != 'workflow_dispatch' || inputs.request_json != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 4
-    permissions:
-      contents: write
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.requests.outputs.matrix }}
+      count: ${{ steps.requests.outputs.count }}
     steps:
-      - name: Generate and persist official npm lockfile without lifecycle scripts
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate exact JSON envelope
+        id: requests
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          BRANCH: webcmd-official-smoke-20261201
+          BEFORE: ${{ github.event.before }}
+          REQUEST_JSON: ${{ inputs.request_json }}
+        run: node omega-webcmd/prepare.mjs
+  prime:
+    needs: prepare
+    if: needs.prepare.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/cache@v4
+        id: runtime-cache
+        with:
+          path: ~/.npm/_cacache
+          key: webcmd-084-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('omega-webcmd/package-lock.json') }}
+      - name: Reconstruct and verify exact runtime
+        env:
+          RUNTIME_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/webcmd-lock"
-          cd "$RUNNER_TEMP/webcmd-lock"
-          if gh api "repos/$REPO/contents/omega-webcmd/package-lock.json?ref=$BRANCH" --jq .sha >/dev/null 2>&1; then
-            echo LOCK_ALREADY_PRESENT
+          node -e 'const l=require("./omega-webcmd/package-lock.json");const p=l.packages["node_modules/@agentrhq/webcmd"];if(p.version!=="0.8.4"||p.integrity!=="sha512-syLT/SI3c6i50AEBFk0ETFhD0S17lSD1D8pBQ88NCXDKt5zUnuk51FckSxU7O/W8iYmUoqlJQaHYANbf6KEa8Q==")process.exit(1);for(const [k,v] of Object.entries(l.packages))if(k&&!v.integrity)process.exit(2)'
+          cd omega-webcmd
+          if [ "$RUNTIME_CACHE_HIT" = true ]; then
+            npm ci --offline --no-audit --no-fund
+          else
+            npm ci --prefer-offline --no-audit --no-fund
+          fi
+          npm cache verify
+          test "$(node_modules/.bin/webcmd --version)" = 0.8.4
+          echo "WEBCMD_RUNTIME_CACHE_HIT=$RUNTIME_CACHE_HIT"
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+  request:
+    needs: [prepare, prime]
+    if: needs.prepare.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    name: Webcmd ${{ matrix.task_id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/cache@v4
+        id: runtime-cache
+        with:
+          path: ~/.npm/_cacache
+          key: webcmd-084-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('omega-webcmd/package-lock.json') }}
+      - name: Reconstruct and verify exact runtime
+        env:
+          RUNTIME_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'const l=require("./omega-webcmd/package-lock.json");const p=l.packages["node_modules/@agentrhq/webcmd"];if(p.version!=="0.8.4"||p.integrity!=="sha512-syLT/SI3c6i50AEBFk0ETFhD0S17lSD1D8pBQ88NCXDKt5zUnuk51FckSxU7O/W8iYmUoqlJQaHYANbf6KEa8Q==")process.exit(1);for(const [k,v] of Object.entries(l.packages))if(k&&!v.integrity)process.exit(2)'
+          cd omega-webcmd
+          if [ "$RUNTIME_CACHE_HIT" = true ]; then
+            npm ci --offline --no-audit --no-fund
+          else
+            npm ci --prefer-offline --no-audit --no-fund
+          fi
+          npm cache verify
+          test "$(node_modules/.bin/webcmd --version)" = 0.8.4
+          echo "WEBCMD_RUNTIME_CACHE_HIT=$RUNTIME_CACHE_HIT"
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Official Webcmd browser lifecycle
+        env:
+          REQUEST_JSON: ${{ toJSON(matrix) }}
+          RUNTIME_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          xvfb-run -a node omega-webcmd/execute.mjs
+      - name: Deliver public receipt to existing authorized Porteiro callback
+        env:
+          CALLBACK_URL: ${{ secrets.OMEGA_CALLBACK_URL }}
+          CALLBACK_TOKEN: ${{ secrets.OMEGA_CALLBACK_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$CALLBACK_URL" ] || [ -z "$CALLBACK_TOKEN" ]; then
+            echo CALLBACK_NOT_CONFIGURED
             exit 0
           fi
-          printf '%s\n' '{"name":"omega-webcmd","version":"1.0.0","private":true,"dependencies":{"@agentrhq/webcmd":"0.8.4"}}' > package.json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
-          node -e 'const l=require("./package-lock.json");const p=l.packages["node_modules/@agentrhq/webcmd"];if(p.version!=="0.8.4"||p.integrity!=="sha512-syLT/SI3c6i50AEBFk0ETFhD0S17lSD1D8pBQ88NCXDKt5zUnuk51FckSxU7O/W8iYmUoqlJQaHYANbf6KEa8Q==")process.exit(1)'
-          for FILE in package.json package-lock.json; do
-            gh api -X PUT "repos/$REPO/contents/omega-webcmd/$FILE" -f branch="$BRANCH" -f message="Pin official Webcmd runtime: $FILE" -f content="$(base64 -w0 "$FILE")" --jq .commit.sha
-          done
-          sha256sum package-lock.json
-          echo LOCK_PERSISTED
+          curl --silent --show-error --fail --max-time 15 --proto '=https' -o "$RUNNER_TEMP/omega-callback.json" -X POST "$CALLBACK_URL" -H "Authorization: Bearer $CALLBACK_TOKEN" -H "Content-Type: application/json" --data-binary @"$RUNNER_TEMP/omega-webcmd-result.json"
+          node -e 'const r=require(process.env.RUNNER_TEMP+"/omega-callback.json");const t=require(process.env.RUNNER_TEMP+"/omega-webcmd-result.json");if(!r.ok||!r.saved||r.task_id!==t.task_id)process.exit(1);console.log("PORTEIRO_CALLBACK_VERIFIED="+r.task_id)'
   smoke:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
