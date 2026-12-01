@@ -57,15 +57,26 @@ jobs:
           JS
           echo "LOCAL_DOM_EXIT=$LOCAL"
           EXT=1
-          for HOST in example.org example.com; do
-            echo "HTTPS_PROBE=$HOST"
-            curl -sS --max-time 12 -o /dev/null -w 'CURL_HTTP=%{http_code}\n' "https://$HOST/" || true
-            webcmd site memory context "https://$HOST/" --task-id "omega-live-$HOST" -f json || continue
-            if printf "await page.goto('https://%s/', {waitUntil:'domcontentloaded',timeout:15000}); return {url:page.url(),title:await page.title()};\n" "$HOST" | webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json; then
-              if webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
-          const heading=await page.locator('h1').innerText({timeout:5000}); if(heading!=='Example Domain') throw new Error('Unexpected heading '+heading); return {url:page.url(),title:await page.title(),heading};
+          for HOST in example.org example.com www.iana.org; do
+            URL="https://$HOST/"
+            if [ "$HOST" = www.iana.org ]; then URL="https://www.iana.org/help/example-domains"; fi
+            webcmd site memory context "$URL" --task-id "omega-live-$HOST" -f json || continue
+            if printf "await page.goto('%s', {waitUntil:'domcontentloaded',timeout:15000}); return await page.evaluate(()=>({url:location.href,title:document.title,heading:document.querySelector('h1')?.innerText??null,body:document.body?.innerText?.slice(0,500),links:[...document.querySelectorAll('a[href]')].slice(0,5).map(a=>({text:a.innerText,href:a.href}))}));\n" "$URL" | webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json | tee /tmp/webcmd-external.json; then
+              if node -e 'const j=JSON.parse(require("fs").readFileSync("/tmp/webcmd-external.json"));if(!j.ok||!j.result?.body||!j.result?.links?.length)process.exit(1)'; then
+                if webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
+          const before=page.url();
+          const link=page.locator('a[href]').first();
+          const text=await link.innerText({timeout:5000});
+          await link.click({timeout:5000});
+          return {before,after:page.url(),text,title:await page.title()};
           JS
-              then EXT=0; break; fi
+                then
+                  webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
+          return await page.evaluate(()=>({url:location.href,title:document.title,body:document.body?.innerText?.slice(0,300)}));
+          JS
+                  EXT=0; break
+                fi
+              fi
             fi
           done
           echo "EXTERNAL_HTTPS_EXIT=$EXT"
