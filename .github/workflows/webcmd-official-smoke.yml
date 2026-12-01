@@ -6,6 +6,34 @@ on:
   workflow_dispatch:
 permissions: {}
 jobs:
+  lock-bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      - name: Generate and persist official npm lockfile without lifecycle scripts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: webcmd-official-smoke-20261201
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/webcmd-lock"
+          cd "$RUNNER_TEMP/webcmd-lock"
+          if gh api "repos/$REPO/contents/omega-webcmd/package-lock.json?ref=$BRANCH" --jq .sha >/dev/null 2>&1; then
+            echo LOCK_ALREADY_PRESENT
+            exit 0
+          fi
+          printf '%s\n' '{"name":"omega-webcmd","version":"1.0.0","private":true,"dependencies":{"@agentrhq/webcmd":"0.8.4"}}' > package.json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          node -e 'const l=require("./package-lock.json");const p=l.packages["node_modules/@agentrhq/webcmd"];if(p.version!=="0.8.4"||p.integrity!=="sha512-syLT/SI3c6i50AEBFk0ETFhD0S17lSD1D8pBQ88NCXDKt5zUnuk51FckSxU7O/W8iYmUoqlJQaHYANbf6KEa8Q==")process.exit(1)'
+          for FILE in package.json package-lock.json; do
+            gh api -X PUT "repos/$REPO/contents/omega-webcmd/$FILE" -f branch="$BRANCH" -f message="Pin official Webcmd runtime: $FILE" -f content="$(base64 -w0 "$FILE")" --jq .commit.sha
+          done
+          sha256sum package-lock.json
+          echo LOCK_PERSISTED
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 8
