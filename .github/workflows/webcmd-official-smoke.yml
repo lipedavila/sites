@@ -34,23 +34,38 @@ jobs:
           webcmd --profile omega-homologacao session create omega-test -f json | tee /tmp/webcmd-session.json
           ID="$(node -e 'const x=JSON.parse(require("fs").readFileSync("/tmp/webcmd-session.json","utf8")); const id=x.id || x.session?.id || x.result?.id || x.data?.id; if(typeof id!=="string" || !/^[a-zA-Z0-9_-]+$/.test(id)) process.exit(2); console.log(id)')"
           trap 'webcmd --profile omega-homologacao session close "$ID"' EXIT
-          webcmd site memory context https://example.org/ --task-id omega-homologacao -f json
-          webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
-          await page.goto('https://example.org/');
-          const heading=await page.locator('h1').innerText();
-          if(heading !== 'Example Domain') throw new Error('Unexpected heading: '+heading);
-          const link=page.locator('a').first();
-          const href=await link.getAttribute('href');
-          return {url:page.url(),title:await page.title(),heading,href};
+          mkdir -p /tmp/webcmd-probe
+          printf '%s\n' '<!doctype html><title>Webcmd DOM fixture</title><h1>Fixture</h1><button onclick="this.textContent=\x27Clicked\x27">Click me</button>' > /tmp/webcmd-probe/index.html
+          python3 -m http.server 18765 --bind 127.0.0.1 --directory /tmp/webcmd-probe >/tmp/webcmd-http.log 2>&1 &
+          trap 'kill $(jobs -p) 2>/dev/null || true; webcmd --profile omega-homologacao session close "$ID"' EXIT
+          for i in 1 2 3; do curl -fsS http://127.0.0.1:18765/ >/dev/null && break; sleep 1; done
+          webcmd site memory context http://127.0.0.1:18765/ --task-id omega-local-fixture -f json
+          LOCAL=0
+          webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS' || LOCAL=$?
+          await page.goto('http://127.0.0.1:18765/', {waitUntil:'domcontentloaded',timeout:12000});
+          return {url:page.url(),title:await page.title(),heading:await page.locator('h1').innerText()};
           JS
-          webcmd --profile omega-homologacao --session "$ID" browser run --stdin -f json <<'JS'
-          const before=page.url();
-          await page.locator('a').first().click();
-          await page.waitForURL(u=>u.href!==before);
-          return {before,after:page.url(),title:await page.title()};
+          webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS' || LOCAL=$?
+          const button=page.locator('button'); const before=await button.innerText(); await button.click();
+          return {before,after:await button.innerText()};
           JS
-          webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
-          return {url:page.url(),title:await page.title(),heading:await page.locator('h1').first().innerText()};
+          webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS' || LOCAL=$?
+          const value=await page.locator('button').innerText(); if(value!=='Clicked') throw new Error('DOM mismatch: '+value); return {url:page.url(),value};
           JS
+          echo "LOCAL_DOM_EXIT=$LOCAL"
+          EXT=1
+          for HOST in example.org example.com; do
+            echo "HTTPS_PROBE=$HOST"
+            curl -sS --max-time 12 -o /dev/null -w 'CURL_HTTP=%{http_code}\n' "https://$HOST/" || true
+            webcmd site memory context "https://$HOST/" --task-id "omega-live-$HOST" -f json || continue
+            if printf "await page.goto('https://%s/', {waitUntil:'domcontentloaded',timeout:15000}); return {url:page.url(),title:await page.title()};\n" "$HOST" | webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json; then
+              if webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
+          const heading=await page.locator('h1').innerText({timeout:5000}); if(heading!=='Example Domain') throw new Error('Unexpected heading '+heading); return {url:page.url(),title:await page.title(),heading};
+          JS
+              then EXT=0; break; fi
+            fi
+          done
+          echo "EXTERNAL_HTTPS_EXIT=$EXT"
+          test "$LOCAL" = 0 && test "$EXT" = 0
           webcmd --version
           SH
