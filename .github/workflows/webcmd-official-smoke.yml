@@ -28,7 +28,7 @@ jobs:
           BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           export BROWSER
           xvfb-run -a bash -euo pipefail <<'SH'
-          webcmd setup --mode local --browser "$BROWSER"
+          webcmd setup --browser "$BROWSER"
           webcmd doctor
           webcmd profile create omega-homologacao
           webcmd --profile omega-homologacao session create omega-test -f json | tee /tmp/webcmd-session.json
