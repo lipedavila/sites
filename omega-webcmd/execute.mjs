@@ -17,7 +17,20 @@ try{
   const chrome=process.env.BROWSER;
   assert(chrome);
   cmd(['setup','--browser',chrome]);
-  const doctor=cmd(['doctor']);assert(doctor.includes('Everything looks good!'));console.log(doctor);
+  // Retry only the read-only pre-session connectivity probe, never a browser action.
+  let doctor;
+  for(let attempt=1;attempt<=3;attempt++){
+    try {
+      doctor=cmd(['doctor']);
+      assert(doctor.includes('Everything looks good!'));
+      break;
+    } catch(error) {
+      if(attempt===3||!/Connectivity|connectivity|timed out/i.test(String(error)))throw error;
+      console.warn('WEBCMD_DOCTOR_TRANSIENT attempt='+attempt);
+      await new Promise(resolve=>setTimeout(resolve,2000*attempt));
+    }
+  }
+  console.log(doctor);
   cmd(['profile','create',profile]);
   session=JSON.parse(cmd(['--profile',profile,'session','create','omega-task','-f','json'])).id;
   assert(typeof session==='string'&&/^[A-Za-z0-9_-]+$/.test(session));
