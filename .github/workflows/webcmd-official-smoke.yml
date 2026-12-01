@@ -130,7 +130,7 @@ jobs:
           curl --silent --show-error --fail --max-time 15 --proto '=https' -o "$RUNNER_TEMP/omega-callback.json" -X POST "$CALLBACK_URL" -H "Authorization: Bearer $CALLBACK_TOKEN" -H "Content-Type: application/json" --data-binary @"$RUNNER_TEMP/omega-webcmd-result.json"
           node -e 'const r=require(process.env.RUNNER_TEMP+"/omega-callback.json");const t=require(process.env.RUNNER_TEMP+"/omega-webcmd-result.json");if(!r.ok||!r.saved||r.task_id!==t.task_id)process.exit(1);console.log("PORTEIRO_CALLBACK_VERIFIED="+r.task_id)'
   smoke:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.request_json == ''
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
