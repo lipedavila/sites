@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Omega Webcmd v2 isolated candidate — not deployed",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "target_url",
+    "operations",
+    "timeout_ms",
+    "result_mode"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.0"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,48}$"
+    },
+    "target_url": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 256
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 120000
+    },
+    "result_mode": {
+      "const": "receipt"
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 24,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "navigate"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector"
+            ],
+            "properties": {
+              "type": {
+                "const": "read_text"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector"
+            ],
+            "properties": {
+              "type": {
+                "const": "inspect_dom"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector"
+            ],
+            "properties": {
+              "type": {
+                "const": "click"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector",
+              "value"
+            ],
+            "properties": {
+              "type": {
+                "const": "fill"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector",
+              "value"
+            ],
+            "properties": {
+              "type": {
+                "const": "select"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector",
+              "key"
+            ],
+            "properties": {
+              "type": {
+                "const": "press"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "key": {
+                "enum": [
+                  "Enter",
+                  "Tab",
+                  "Escape",
+                  "ArrowDown",
+                  "ArrowUp"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector",
+              "timeout_ms"
+            ],
+            "properties": {
+              "type": {
+                "const": "wait_for"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "timeout_ms": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 5000
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector",
+              "property",
+              "equals"
+            ],
+            "properties": {
+              "type": {
+                "const": "assert"
+              },
+              "selector": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "property": {
+                "enum": [
+                  "text",
+                  "value",
+                  "tag"
+                ]
+              },
+              "equals": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "screenshot"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "close"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "description": "Candidate only. Runtime enforces exact approved selectors, URLs, order, bounded operations and fixture-only mutation. Not exposed by production MCP."
+}

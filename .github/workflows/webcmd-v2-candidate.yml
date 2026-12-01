@@ -1,0 +1,41 @@
+name: Webcmd v2 controlled candidate
+on:
+  push:
+    branches: [webcmd-official-smoke-20261201]
+    paths: ['omega-webcmd/full-pleno-candidate/**', '.github/workflows/webcmd-v2-candidate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: webcmd-v2-fixture-candidate
+  cancel-in-progress: false
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/cache/restore@v4
+        id: runtime-cache
+        with:
+          path: ~/.npm/_cacache
+          key: webcmd-084-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('omega-webcmd/package-lock.json') }}
+      - name: Restore official pinned CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd omega-webcmd
+          if [ "${{ steps.runtime-cache.outputs.cache-hit }}" = true ]; then npm ci --offline --no-audit --no-fund; else npm ci --prefer-offline --no-audit --no-fund; fi
+          npm cache verify
+          test "$(node_modules/.bin/webcmd --version)" = 0.8.4
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Validate envelope and run real fixture in official Webcmd
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          xvfb-run -a node omega-webcmd/full-pleno-candidate/fixture-test.mjs
