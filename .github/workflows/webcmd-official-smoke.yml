@@ -1,0 +1,56 @@
+name: Webcmd official isolated smoke
+on:
+  push:
+    branches: [webcmd-official-smoke-20261201]
+    paths: ['.github/workflows/webcmd-official-smoke.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install official pinned release
+        shell: bash
+        run: |
+          set -euo pipefail
+          export npm_config_prefix="$RUNNER_TEMP/webcmd-prefix"
+          export PATH="$npm_config_prefix/bin:$PATH"
+          npm view @agentrhq/webcmd@0.8.4 dist.integrity dist.tarball --registry=https://registry.npmjs.org/
+          npm install -g @agentrhq/webcmd@0.8.4 --registry=https://registry.npmjs.org/ --no-audit --no-fund
+          command -v webcmd
+          webcmd --version
+          echo "$npm_config_prefix/bin" >> "$GITHUB_PATH"
+      - name: Isolated local browser and real DOM test
+        shell: bash
+        run: |
+          set -euo pipefail
+          BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          export BROWSER
+          xvfb-run -a bash -euo pipefail <<'SH'
+          webcmd setup --mode local --browser "$BROWSER"
+          webcmd doctor
+          webcmd profile create omega-homologacao
+          webcmd --profile omega-homologacao session create omega-test -f json | tee /tmp/webcmd-session.json
+          ID="$(node -e 'const x=JSON.parse(require("fs").readFileSync("/tmp/webcmd-session.json","utf8")); const id=x.id || x.session?.id || x.result?.id || x.data?.id; if(typeof id!=="string" || !/^[a-zA-Z0-9_-]+$/.test(id)) process.exit(2); console.log(id)')"
+          trap 'webcmd --profile omega-homologacao session close "$ID"' EXIT
+          webcmd site memory context https://example.org/ --task-id omega-homologacao -f json
+          webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
+          await page.goto('https://example.org/');
+          const heading=await page.locator('h1').innerText();
+          if(heading !== 'Example Domain') throw new Error('Unexpected heading: '+heading);
+          const link=page.locator('a').first();
+          const href=await link.getAttribute('href');
+          return {url:page.url(),title:await page.title(),heading,href};
+          JS
+          webcmd --profile omega-homologacao --session "$ID" browser run --stdin -f json <<'JS'
+          const before=page.url();
+          await page.locator('a').first().click();
+          await page.waitForURL(u=>u.href!==before);
+          return {before,after:page.url(),title:await page.title()};
+          JS
+          webcmd --profile omega-homologacao --session "$ID" browser run --stdin --no-snapshot-diff -f json <<'JS'
+          return {url:page.url(),title:await page.title(),heading:await page.locator('h1').first().innerText()};
+          JS
+          webcmd --version
+          SH
